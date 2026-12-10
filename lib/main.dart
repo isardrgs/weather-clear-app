@@ -3,16 +3,16 @@ import 'screens/home_shell.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const AereaApp());
+  runApp(const WeatherClearApp());
 }
 
-class AereaApp extends StatelessWidget {
-  const AereaApp({super.key});
+class WeatherClearApp extends StatelessWidget {
+  const WeatherClearApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'AÉREA',
+      title: 'Weather Clear',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
