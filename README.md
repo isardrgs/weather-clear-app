@@ -1,17 +1,20 @@
-# aerea_weather
+# Weather Clear
 
-A new Flutter project.
+Aplicativo mobile-first de previsão do tempo em **Flutter**, com paletas dinâmicas por horário do dia, céu animado e alertas inteligentes multi-fonte (**Open-Meteo**, **MET Norway** e **INMET**).
 
-## Getting Started
+## Download (Android APK)
 
-This project is a starting point for a Flutter application.
+> O arquivo `.apk` para instalação direta no Android será publicado na aba **Releases** assim que a versão final estiver pronta.
 
-A few resources to get you started if this is your first Flutter project:
+## Como rodar o código localmente
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```bash
+flutter pub get
+flutter run -d web-server --web-port 8080 --web-hostname 127.0.0.1
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Ou no Android conectado via USB:
+
+```bash
+flutter run
+```
