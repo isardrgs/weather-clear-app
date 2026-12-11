@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../models/weather_models.dart';
@@ -34,26 +33,9 @@ class OverviewTab extends StatefulWidget {
   State<OverviewTab> createState() => _OverviewTabState();
 }
 
-class _OverviewTabState extends State<OverviewTab>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _floatCtrl;
+class _OverviewTabState extends State<OverviewTab> {
   bool _showAnalysisTips = false;
   bool _showOfficialTips = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _floatCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 4),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _floatCtrl.dispose();
-    super.dispose();
-  }
 
   Color _severityColor(AlertSeverity sev, AtmosphericPalette p) => switch (sev) {
         AlertSeverity.severe => p.alertSevere,
@@ -237,19 +219,10 @@ class _OverviewTabState extends State<OverviewTab>
                   ),
                 ],
               ),
-              RepaintBoundary(
-                child: AnimatedBuilder(
-                  animation: _floatCtrl,
-                  builder: (context, child) {
-                    final dy = math.sin(_floatCtrl.value * math.pi) * -7.0;
-                    return Transform.translate(offset: Offset(0, dy), child: child);
-                  },
-                  child: WeatherAssetIcon(
-                    weatherCode: data.weatherCode,
-                    isDay: data.isDay,
-                    size: 134,
-                  ),
-                ),
+              WeatherAssetIcon(
+                weatherCode: data.weatherCode,
+                isDay: data.isDay,
+                size: 132,
               ),
             ],
           ),

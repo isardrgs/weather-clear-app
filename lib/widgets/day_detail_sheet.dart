@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../models/weather_models.dart';
@@ -66,29 +65,25 @@ class _DayDetailSheet extends StatelessWidget {
         ? p.bgTop.withValues(alpha: 0.96)
         : p.bgMid.withValues(alpha: 0.96);
 
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(34)),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(22, 14, 22, 30),
-          decoration: BoxDecoration(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(34)),
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [bgTop, bgBottom],
-            ),
-            border: Border(
-              top: BorderSide(
-                color: p.isDark
-                    ? Colors.white.withValues(alpha: 0.25)
-                    : Colors.white.withValues(alpha: 0.95),
-                width: 1.2,
-              ),
-            ),
+    return Container(
+      padding: const EdgeInsets.fromLTRB(22, 14, 22, 30),
+      decoration: BoxDecoration(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(34)),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [bgTop, bgBottom],
+        ),
+        border: Border(
+          top: BorderSide(
+            color: p.isDark
+                ? Colors.white.withValues(alpha: 0.25)
+                : Colors.white.withValues(alpha: 0.95),
+            width: 1.2,
           ),
-          child: SafeArea(
+        ),
+      ),
+      child: SafeArea(
             top: false,
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -223,9 +218,7 @@ class _DayDetailSheet extends StatelessWidget {
               ],
             ),
           ),
-        ),
-      ),
-    );
+        );
   }
 
   Widget _statTile(

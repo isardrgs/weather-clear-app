@@ -3,12 +3,12 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/weather_models.dart';
+import '../services/location_service.dart';
 import '../services/notification_service.dart';
 import '../services/weather_service.dart';
 import '../services/widget_sync_service.dart';
 import '../theme/atmospheric_theme.dart';
 import '../widgets/living_sky.dart';
-import '../widgets/phone_notification_banner.dart';
 import 'locations_tab.dart';
 import 'overview_tab.dart';
 
@@ -26,12 +26,11 @@ class _HomeShellState extends State<HomeShell> {
   DayPhase _currentPhase = AtmosphericPalette.detectPhase();
   bool _showingLocations = false;
   bool _loading = true;
+  bool _detectingGps = false;
   Timer? _clockTimer;
 
   List<SavedLocation> _locations = const [
     SavedLocation(id: 'sp', tag: 'Principal', name: 'São Paulo', admin: 'SP', lat: -23.5505, lon: -46.6333),
-    SavedLocation(id: 'rj', tag: 'Monitorado', name: 'Rio de Janeiro', admin: 'RJ', lat: -22.9068, lon: -43.1729),
-    SavedLocation(id: 'cwb', tag: 'Monitorado', name: 'Curitiba', admin: 'PR', lat: -25.4284, lon: -49.2733),
   ];
 
   String _activeId = 'sp';
@@ -41,7 +40,7 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     _bootstrap();
-    _clockTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+    _clockTimer = Timer.periodic(const Duration(minutes: 2), (_) {
       final next = AtmosphericPalette.detectPhase();
       if (next != _currentPhase && mounted) {
         setState(() => _currentPhase = next);
@@ -58,8 +57,35 @@ class _HomeShellState extends State<HomeShell> {
   Future<void> _bootstrap() async {
     await NotificationService.instance.init();
     await _loadSavedLocations();
-    await _fetchActive();
-    _warmUpOthers();
+    // Try real GPS first so the app shows the user's real city automatically
+    await _useCurrentGps(silent: true);
+    if (!_cache.containsKey(_activeLocation.id)) {
+      await _fetchActive();
+    }
+  }
+
+  Future<void> _useCurrentGps({bool silent = false}) async {
+    if (_detectingGps) return;
+    if (!silent && mounted) setState(() => _detectingGps = true);
+
+    final gpsLoc = await LocationService.detectCurrentLocation();
+    if (!mounted) return;
+
+    if (gpsLoc != null) {
+      final others = _locations.where((l) => l.id != 'gps').toList();
+      setState(() {
+        _locations = [gpsLoc, ...others];
+        _activeId = 'gps';
+        _showingLocations = false;
+        _detectingGps = false;
+      });
+      await _saveLocations();
+      await _fetchActive();
+    } else {
+      if (!silent) {
+        setState(() => _detectingGps = false);
+      }
+    }
   }
 
   Future<void> _loadSavedLocations() async {
@@ -94,7 +120,7 @@ class _HomeShellState extends State<HomeShell> {
       _locations.firstWhere((l) => l.id == _activeId, orElse: () => _locations.first);
 
   Future<void> _fetchActive() async {
-    setState(() => _loading = true);
+    if (mounted) setState(() => _loading = true);
     try {
       final loc = _activeLocation;
       final snap = await _service.fetchWeather(loc);
@@ -103,11 +129,7 @@ class _HomeShellState extends State<HomeShell> {
         _cache[loc.id] = snap;
         _loading = false;
       });
-      // Automatically evaluate live alerts (with 2-hour cooldown) & sync Android widget
-      NotificationService.instance.evaluateAndNotify(
-        location: loc,
-        snapshot: snap,
-      );
+      // Only sync the Android home screen widget (NO in-app notification spam on open!)
       WidgetSyncService.sync(loc, snap);
     } catch (_) {
       if (!mounted) return;
@@ -115,9 +137,9 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
-  Future<void> _warmUpOthers() async {
+  Future<void> _lazyWarmLocations() async {
     for (final loc in _locations) {
-      if (loc.id == _activeId) continue;
+      if (_cache.containsKey(loc.id)) continue;
       try {
         final snap = await _service.fetchWeather(loc);
         if (!mounted) return;
@@ -131,9 +153,7 @@ class _HomeShellState extends State<HomeShell> {
     final palette = AtmosphericPalette.forPhase(_currentPhase);
     final activeSnap = _cache[_activeLocation.id];
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 900),
-      curve: Curves.easeOutCubic,
+    return Container(
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -144,77 +164,63 @@ class _HomeShellState extends State<HomeShell> {
       ),
       child: Stack(
         children: [
-          RepaintBoundary(
-            child: LivingSky(
-              palette: palette,
-              weatherCode: activeSnap?.weatherCode ?? 0,
-            ),
+          LivingSky(
+            palette: palette,
+            weatherCode: activeSnap?.weatherCode ?? 0,
           ),
           Scaffold(
             backgroundColor: Colors.transparent,
             body: SafeArea(
               bottom: false,
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 320),
-                switchInCurve: Curves.easeOutCubic,
-                transitionBuilder: (child, anim) => FadeTransition(
-                  opacity: anim,
-                  child: SlideTransition(
-                    position: Tween<Offset>(
-                      begin: const Offset(0.04, 0),
-                      end: Offset.zero,
-                    ).animate(anim),
-                    child: child,
-                  ),
-                ),
-                child: _showingLocations
-                    ? LocationsTab(
-                        key: const ValueKey('locations-view'),
-                        palette: palette,
-                        locations: _locations,
-                        activeId: _activeLocation.id,
-                        cache: _cache,
-                        service: _service,
-                        onBack: () => setState(() => _showingLocations = false),
-                        onSelect: (id) {
-                          setState(() {
-                            _activeId = id;
-                            _showingLocations = false;
-                          });
-                          if (!_cache.containsKey(id)) _fetchActive();
-                        },
-                        onAdd: (loc) {
-                          setState(() {
-                            _locations = [..._locations, loc];
-                            _activeId = loc.id;
-                            _showingLocations = false;
-                          });
-                          _saveLocations();
-                          _fetchActive();
-                        },
-                        onDelete: (id) {
-                          setState(() {
-                            _locations = _locations.where((l) => l.id != id).toList();
-                            if (_activeId == id && _locations.isNotEmpty) {
-                              _activeId = _locations.first.id;
-                            }
-                          });
-                          _saveLocations();
-                        },
-                      )
-                    : OverviewTab(
-                        key: const ValueKey('overview-view'),
-                        palette: palette,
-                        location: _activeLocation,
-                        snapshot: activeSnap,
-                        isLoading: _loading,
-                        onOpenLocations: () => setState(() => _showingLocations = true),
-                        onRefresh: _fetchActive,
-                      ),
-              ),
+              child: _showingLocations
+                  ? LocationsTab(
+                      palette: palette,
+                      locations: _locations,
+                      activeId: _activeLocation.id,
+                      cache: _cache,
+                      service: _service,
+                      detectingGps: _detectingGps,
+                      onUseGps: () => _useCurrentGps(silent: false),
+                      onBack: () => setState(() => _showingLocations = false),
+                      onSelect: (id) {
+                        setState(() {
+                          _activeId = id;
+                          _showingLocations = false;
+                        });
+                        if (!_cache.containsKey(id)) _fetchActive();
+                      },
+                      onAdd: (loc) {
+                        setState(() {
+                          _locations = [..._locations, loc];
+                          _activeId = loc.id;
+                          _showingLocations = false;
+                        });
+                        _saveLocations();
+                        _fetchActive();
+                      },
+                      onDelete: (id) {
+                        setState(() {
+                          _locations = _locations.where((l) => l.id != id).toList();
+                          if (_activeId == id && _locations.isNotEmpty) {
+                            _activeId = _locations.first.id;
+                          }
+                        });
+                        _saveLocations();
+                      },
+                    )
+                  : OverviewTab(
+                      palette: palette,
+                      location: _activeLocation,
+                      snapshot: activeSnap,
+                      isLoading: _loading,
+                      onOpenLocations: () {
+                        setState(() => _showingLocations = true);
+                        _lazyWarmLocations();
+                      },
+                      onRefresh: _fetchActive,
+                    ),
             ),
           ),
-          PhoneNotificationBanner(palette: palette),
         ],
       ),
     );

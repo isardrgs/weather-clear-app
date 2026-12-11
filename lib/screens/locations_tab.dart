@@ -15,6 +15,8 @@ class LocationsTab extends StatefulWidget {
     required this.activeId,
     required this.cache,
     required this.service,
+    required this.detectingGps,
+    required this.onUseGps,
     required this.onBack,
     required this.onSelect,
     required this.onAdd,
@@ -26,6 +28,8 @@ class LocationsTab extends StatefulWidget {
   final String activeId;
   final Map<String, WeatherSnapshot> cache;
   final WeatherService service;
+  final bool detectingGps;
+  final VoidCallback onUseGps;
   final VoidCallback onBack;
   final ValueChanged<String> onSelect;
   final ValueChanged<SavedLocation> onAdd;
@@ -95,6 +99,33 @@ class _LocationsTabState extends State<LocationsTab> {
                 fontSize: 26,
                 fontWeight: FontWeight.w500,
                 color: p.textPrimary,
+              ),
+            ),
+            const Spacer(),
+            GestureDetector(
+              onTap: widget.detectingGps ? null : widget.onUseGps,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: p.accent.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: p.accent.withValues(alpha: 0.45)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    UiIcon('map-pin', size: 14, color: p.accent),
+                    const SizedBox(width: 5),
+                    Text(
+                      widget.detectingGps ? 'Localizando…' : 'Usar GPS',
+                      style: GoogleFonts.spaceGrotesk(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: p.accent,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],

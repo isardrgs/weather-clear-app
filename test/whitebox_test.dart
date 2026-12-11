@@ -165,7 +165,7 @@ void main() {
         snapshot: snap,
       );
       expect(first, isTrue);
-      expect(NotificationService.instance.activeBanner.value?.title, contains('em ~15 min'));
+      expect(NotificationService.instance.lastDispatchedTitle, contains('em ~15 min'));
 
       // Second call within 2h cooldown should NOT re-fire
       final second = await NotificationService.instance.evaluateAndNotify(
