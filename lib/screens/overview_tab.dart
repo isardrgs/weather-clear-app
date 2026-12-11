@@ -4,8 +4,11 @@ import 'package:google_fonts/google_fonts.dart';
 import '../models/weather_models.dart';
 import '../services/weather_service.dart';
 import '../theme/atmospheric_theme.dart';
-import '../widgets/advisory_ribbon.dart';
-import '../widgets/inverted_curve_card.dart';
+import '../widgets/day_detail_sheet.dart';
+import '../widgets/hourly_scrubber_card.dart';
+import '../widgets/liquid_glass.dart';
+import '../widgets/notification_sheet.dart';
+import '../widgets/sun_arc_card.dart';
 import '../widgets/ui_icon.dart';
 import '../widgets/weather_asset.dart';
 
@@ -33,9 +36,9 @@ class OverviewTab extends StatefulWidget {
 
 class _OverviewTabState extends State<OverviewTab>
     with SingleTickerProviderStateMixin {
-  int _sheetTab = 0; // 0 = Hoje, 1 = 10 Dias, 2 = Detalhes
-  int _selectedHourIdx = 0;
   late final AnimationController _floatCtrl;
+  bool _showAnalysisTips = false;
+  bool _showOfficialTips = false;
 
   @override
   void initState() {
@@ -47,18 +50,17 @@ class _OverviewTabState extends State<OverviewTab>
   }
 
   @override
-  void didUpdateWidget(covariant OverviewTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.location.id != widget.location.id) {
-      _selectedHourIdx = 0;
-    }
-  }
-
-  @override
   void dispose() {
     _floatCtrl.dispose();
     super.dispose();
   }
+
+  Color _severityColor(AlertSeverity sev, AtmosphericPalette p) => switch (sev) {
+        AlertSeverity.severe => p.alertSevere,
+        AlertSeverity.warning => p.alertWarning,
+        AlertSeverity.attention => p.alertAttention,
+        AlertSeverity.safe => p.alertSafe,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -84,7 +86,10 @@ class _OverviewTabState extends State<OverviewTab>
             const SizedBox(height: 12),
             TextButton(
               onPressed: widget.onRefresh,
-              child: Text('Tentar novamente', style: TextStyle(color: p.accent, fontWeight: FontWeight.w600)),
+              child: Text(
+                'Tentar novamente',
+                style: TextStyle(color: p.accent, fontWeight: FontWeight.w600),
+              ),
             ),
           ],
         ),
@@ -92,20 +97,7 @@ class _OverviewTabState extends State<OverviewTab>
     }
 
     final data = widget.snapshot!;
-    final today = data.daily10.isNotEmpty ? data.daily10.first : null;
-    final activeHour = data.hourly24.isNotEmpty
-        ? data.hourly24[_selectedHourIdx.clamp(0, data.hourly24.length - 1)]
-        : null;
-
-    final shownTemp = _selectedHourIdx == 0 ? data.temp : (activeHour?.temp ?? data.temp);
-    final shownFeels = _selectedHourIdx == 0
-        ? data.apparentTemp
-        : (activeHour?.apparentTemp ?? data.apparentTemp);
-    final shownCode = _selectedHourIdx == 0
-        ? data.weatherCode
-        : (activeHour?.weatherCode ?? data.weatherCode);
-    final shownIsDay = _selectedHourIdx == 0 ? data.isDay : (activeHour?.isDay ?? data.isDay);
-
+    final today = data.daily7.isNotEmpty ? data.daily7.first : null;
     final updatedLabel =
         '${data.updatedAt.hour.toString().padLeft(2, '0')}:${data.updatedAt.minute.toString().padLeft(2, '0')}';
 
@@ -115,279 +107,766 @@ class _OverviewTabState extends State<OverviewTab>
       backgroundColor: p.bgMid,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-        padding: EdgeInsets.zero,
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 38),
         children: [
           // =================================================================
-          // UPPER SKY STAGE — Full-bleed asymmetric editorial hero
+          // 1. TOP BAR — City selector + Search button
           // =================================================================
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Top Bar: City Selector + Subtle Live Status
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: widget.onOpenLocations,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                UiIcon('map-pin', size: 16, color: p.accent),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    widget.location.name,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.spaceGrotesk(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.w600,
-                                      letterSpacing: -0.4,
-                                      color: p.textPrimary,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                UiIcon('chevron-right', size: 16, color: p.textMuted),
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _selectedHourIdx == 0
-                                  ? '${widget.location.admin.isNotEmpty ? '${widget.location.admin} · ' : ''}Agora ($updatedLabel)'
-                                  : 'Prévia das ${activeHour?.hourLabel ?? ''}',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
-                                color: p.textMuted,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: GestureDetector(
+                  onTap: widget.onOpenLocations,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          UiIcon('map-pin', size: 16, color: p.accent),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              widget.location.name,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.spaceGrotesk(
+                                fontSize: 21,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.4,
+                                color: p.textPrimary,
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    // Clean circular Locations button (like Ref 2 & Ref 4)
-                    GestureDetector(
-                      onTap: widget.onOpenLocations,
-                      child: Container(
-                        width: 42,
-                        height: 42,
-                        decoration: BoxDecoration(
-                          color: p.surfaceStrong,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: p.borderSubtle),
-                        ),
-                        child: Center(
-                          child: UiIcon('search', size: 18, color: p.textPrimary),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-
-                const SizedBox(height: 18),
-
-                // Asymmetric Hero: Floating Meteocons SVG + Editorial Headline
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 320),
-                        child: Text(
-                          WeatherService.wmoHeadline(shownCode, shownIsDay),
-                          key: ValueKey('$shownCode-$shownIsDay'),
-                          style: GoogleFonts.spaceGrotesk(
-                            fontSize: 30,
-                            fontWeight: FontWeight.w500,
-                            height: 1.06,
-                            letterSpacing: -0.8,
-                            color: p.textPrimary,
                           ),
+                          const SizedBox(width: 4),
+                          UiIcon('chevron-right', size: 16, color: p.textMuted),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${widget.location.admin.isNotEmpty ? '${widget.location.admin} · ' : ''}Atualizado $updatedLabel',
+                        style: GoogleFonts.plusJakartaSans(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: p.textMuted,
                         ),
                       ),
-                    ),
-                    AnimatedBuilder(
-                      animation: _floatCtrl,
-                      builder: (context, child) {
-                        final dy = math.sin(_floatCtrl.value * math.pi) * -7.0;
-                        return Transform.translate(offset: Offset(0, dy), child: child);
-                      },
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 350),
-                        child: WeatherAssetIcon(
-                          key: ValueKey('art-$shownCode-$shownIsDay'),
-                          weatherCode: shownCode,
-                          isDay: shownIsDay,
-                          size: 132,
-                        ),
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
+              ),
+              Row(
+                children: [
+                  GestureDetector(
+                    onTap: () => showNotificationSheet(
+                      context,
+                      palette: p,
+                      location: widget.location,
+                      snapshot: data,
+                    ),
+                    child: LiquidGlass(
+                      palette: p,
+                      borderRadius: 999,
+                      padding: const EdgeInsets.all(11),
+                      blur: 14,
+                      child: UiIcon('bell', size: 18, color: p.textPrimary),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: widget.onOpenLocations,
+                    child: LiquidGlass(
+                      palette: p,
+                      borderRadius: 999,
+                      padding: const EdgeInsets.all(11),
+                      blur: 14,
+                      child: UiIcon('search', size: 18, color: p.textPrimary),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
 
-                const SizedBox(height: 8),
+          const SizedBox(height: 22),
 
-                // Sculptural Temperature + Vertical Editorial Divider
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    TweenAnimationBuilder<double>(
-                      tween: Tween<double>(end: shownTemp),
-                      duration: const Duration(milliseconds: 420),
-                      curve: Curves.easeOutCubic,
-                      builder: (_, value, _) => Text(
-                        '${value.round()}°',
-                        style: GoogleFonts.spaceGrotesk(
-                          fontSize: 88,
-                          fontWeight: FontWeight.w400,
-                          height: 0.88,
-                          letterSpacing: -4.5,
-                          color: p.textPrimary,
-                        ),
+          // =================================================================
+          // 2. CLEAN HERO — Focused ONLY on the day's temperature + live art
+          // =================================================================
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TweenAnimationBuilder<double>(
+                    tween: Tween<double>(end: data.temp),
+                    duration: const Duration(milliseconds: 500),
+                    curve: Curves.easeOutCubic,
+                    builder: (_, value, _) => Text(
+                      '${value.round()}°',
+                      style: GoogleFonts.spaceGrotesk(
+                        fontSize: 92,
+                        fontWeight: FontWeight.w400,
+                        height: 0.88,
+                        letterSpacing: -4.8,
+                        color: p.textPrimary,
                       ),
                     ),
-                    const SizedBox(width: 18),
-                    Container(
-                      width: 1.2,
-                      height: 54,
-                      color: p.borderSubtle,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    WeatherService.wmoHeadline(data.weatherCode, data.isDay),
+                    style: GoogleFonts.spaceGrotesk(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w500,
+                      color: p.textPrimary,
                     ),
-                    const SizedBox(width: 18),
-                    Expanded(
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    today != null
+                        ? 'Máx ${today.tempMax.round()}° · Mín ${today.tempMin.round()}° · Sens. ${data.apparentTemp.round()}°'
+                        : 'Sensação ${data.apparentTemp.round()}°',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: p.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+              RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: _floatCtrl,
+                  builder: (context, child) {
+                    final dy = math.sin(_floatCtrl.value * math.pi) * -7.0;
+                    return Transform.translate(offset: Offset(0, dy), child: child);
+                  },
+                  child: WeatherAssetIcon(
+                    weatherCode: data.weatherCode,
+                    isDay: data.isDay,
+                    size: 134,
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 26),
+
+          // =================================================================
+          // 3. DAYS OF THE WEEK (Liquid Glass capsules -> tap opens modal!)
+          // =================================================================
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'DIAS DA SEMANA',
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.1,
+                  color: p.textSecondary,
+                ),
+              ),
+              Text(
+                'Toque em um dia para detalhes',
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 11.5,
+                  color: p.textMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 132,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              itemCount: data.daily7.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (context, index) {
+                final day = data.daily7[index];
+                final isToday = index == 0;
+                return GestureDetector(
+                  onTap: () => showDayDetailSheet(
+                    context,
+                    palette: p,
+                    day: day,
+                    dayIndex: index,
+                  ),
+                  child: SizedBox(
+                    width: 84,
+                    child: LiquidGlass(
+                      palette: p,
+                      borderRadius: 24,
+                      padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                      blur: 14,
+                      highlight: isToday,
+                      borderColor: isToday ? p.accent.withValues(alpha: 0.7) : null,
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            'Sensação ${shownFeels.round()}°',
+                            _shortDayLabel(day.dateIso, index),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: GoogleFonts.spaceGrotesk(
-                              fontSize: 15,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: isToday ? p.accent : p.textPrimary,
+                            ),
+                          ),
+                          WeatherAssetIcon(
+                            weatherCode: day.weatherCode,
+                            isDay: true,
+                            size: 32,
+                          ),
+                          Text(
+                            '${day.tempMax.round()}° / ${day.tempMin.round()}°',
+                            maxLines: 1,
+                            style: GoogleFonts.spaceGrotesk(
+                              fontSize: 12,
                               fontWeight: FontWeight.w600,
                               color: p.textPrimary,
                             ),
                           ),
-                          const SizedBox(height: 4),
-                          if (today != null)
-                            Text(
-                              'Máx ${today.tempMax.round()}° · Mín ${today.tempMin.round()}°',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                                color: p.textSecondary,
-                              ),
-                            ),
-                          const SizedBox(height: 4),
                           Text(
-                            data.dailySummary,
-                            maxLines: 2,
+                            day.rainProbMax >= 20 ? '${day.rainProbMax}% chuva' : 'Seco',
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: GoogleFonts.plusJakartaSans(
-                              fontSize: 12,
-                              height: 1.3,
-                              color: p.textMuted,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: day.rainProbMax >= 20 ? p.accent : p.textMuted,
                             ),
                           ),
                         ],
                       ),
                     ),
-                  ],
-                ),
-
-                // Unique Interactive Advisory Ribbon (only appears when there is a real alert)
-                if (data.alerts.isNotEmpty) ...[
-                  const SizedBox(height: 18),
-                  AdvisoryRibbon(palette: p, alerts: data.alerts),
-                ],
-              ],
+                  ),
+                );
+              },
             ),
           ),
 
-          const SizedBox(height: 24),
+          const SizedBox(height: 18),
 
           // =================================================================
-          // COHESIVE ARCHITECTURAL BOTTOM SHEET (Ref 1 + Ref 4 fusion)
+          // 4. CONTINUOUS 24-HOUR DRAG SCRUBBER (Liquid Glass)
           // =================================================================
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 500),
-            padding: const EdgeInsets.fromLTRB(22, 18, 22, 34),
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(34),
-                topRight: Radius.circular(34),
-              ),
-              border: Border(
-                top: BorderSide(color: p.borderSubtle, width: 1.1),
+          HourlyScrubberCard(palette: p, hours: data.hourly24),
+
+          const SizedBox(height: 18),
+
+          // =================================================================
+          // 5 & 6. ALERTS — Smart Priority:
+          // INMET goes on top ONLY if posted within the last 24h;
+          // otherwise, our own Daily Analysis stays on top!
+          // Main info always open; protection tips collapsible on tap.
+          // =================================================================
+          ..._buildOrderedAlerts(data, p),
+
+          const SizedBox(height: 18),
+
+          // =================================================================
+          // 7. LIQUID GLASS ATMOSPHERIC INFO GRID (Umidade, UV, Sol, Vento)
+          // =================================================================
+          Row(
+            children: [
+              Expanded(child: _buildHumidityCard(data, p)),
+              const SizedBox(width: 12),
+              Expanded(child: _buildUvCard(data, p)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SunArcCard(
+            palette: p,
+            sunriseIso: data.sunriseIso,
+            sunsetIso: data.sunsetIso,
+          ),
+          const SizedBox(height: 12),
+          _buildWindPressureCard(data, p),
+
+          const SizedBox(height: 18),
+          Center(
+            child: Text(
+              'Fontes confiáveis: ${data.sourcesUsed.join(' · ')}',
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 11.5,
+                color: p.textMuted,
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildOrderedAlerts(WeatherSnapshot data, AtmosphericPalette p) {
+    final hasRecentInmet = data.officialAlerts.any((a) => a.isRecent);
+    final officialWidgets = data.officialAlerts
+        .map((o) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _buildOfficialAlertCard(o, p),
+            ))
+        .toList();
+    final analysisWidget = Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: _buildDailyAnalysisCard(data.analysis, p),
+    );
+
+    if (hasRecentInmet) {
+      return [...officialWidgets, analysisWidget];
+    }
+    return [analysisWidget, ...officialWidgets];
+  }
+
+  Widget _buildOfficialAlertCard(OfficialAlert alert, AtmosphericPalette p) {
+    final c = _severityColor(alert.severity, p);
+    return LiquidGlass(
+      palette: p,
+      borderRadius: 24,
+      padding: const EdgeInsets.all(16),
+      borderColor: c.withValues(alpha: 0.55),
+      highlight: alert.isRecent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: c.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Text(
+                  'ALERTA OFICIAL · INMET (${alert.uf})',
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.7,
+                    color: c,
+                  ),
+                ),
+              ),
+              if (!alert.isRecent)
+                Text(
+                  'Em vigor',
+                  style: GoogleFonts.plusJakartaSans(fontSize: 11, color: p.textMuted),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            alert.title,
+            style: GoogleFonts.spaceGrotesk(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            alert.reason,
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 13,
+              height: 1.4,
+              color: p.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          GestureDetector(
+            onTap: () => setState(() => _showOfficialTips = !_showOfficialTips),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _showOfficialTips ? 'Ocultar cuidados' : 'Ver cuidados',
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: c,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                AnimatedRotation(
+                  turns: _showOfficialTips ? 0.25 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  child: UiIcon('chevron-right', size: 14, color: c),
+                ),
+              ],
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topLeft,
+            child: _showOfficialTips
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      alert.instructions,
+                      style: GoogleFonts.plusJakartaSans(
+                        fontSize: 12.5,
+                        height: 1.4,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDailyAnalysisCard(DailyAnalysis analysis, AtmosphericPalette p) {
+    final c = _severityColor(analysis.severity, p);
+    return LiquidGlass(
+      palette: p,
+      borderRadius: 24,
+      padding: const EdgeInsets.all(16),
+      borderColor: c.withValues(alpha: 0.42),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: c.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Text(
+                  analysis.badge,
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.7,
+                    color: c,
+                  ),
+                ),
+              ),
+              Text(
+                'Weather Clear',
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: p.textMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            analysis.headline,
+            style: GoogleFonts.spaceGrotesk(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              height: 1.2,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            analysis.tomorrowDetail,
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 13,
+              height: 1.4,
+              color: p.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          GestureDetector(
+            onTap: () => setState(() => _showAnalysisTips = !_showAnalysisTips),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _showAnalysisTips ? 'Ocultar cuidados e resumo' : 'Ver cuidados e detalhes',
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: c,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                AnimatedRotation(
+                  turns: _showAnalysisTips ? 0.25 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  child: UiIcon('chevron-right', size: 14, color: c),
+                ),
+              ],
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topLeft,
+            child: _showAnalysisTips
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          analysis.todayDetail,
+                          style: GoogleFonts.plusJakartaSans(
+                            fontSize: 12.5,
+                            height: 1.4,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ...analysis.protectionTips.map(
+                          (tip) => Padding(
+                            padding: const EdgeInsets.only(bottom: 5),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  margin: const EdgeInsets.only(top: 6),
+                                  width: 5,
+                                  height: 5,
+                                  decoration: BoxDecoration(color: c, shape: BoxShape.circle),
+                                ),
+                                const SizedBox(width: 9),
+                                Expanded(
+                                  child: Text(
+                                    tip,
+                                    style: GoogleFonts.plusJakartaSans(
+                                      fontSize: 12.5,
+                                      height: 1.38,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          analysis.sourcesLabel,
+                          style: GoogleFonts.plusJakartaSans(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: p.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHumidityCard(WeatherSnapshot data, AtmosphericPalette p) {
+    return LiquidGlass(
+      palette: p,
+      borderRadius: 24,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              UiIcon('droplet', size: 15, color: p.accent),
+              const SizedBox(width: 6),
+              Text(
+                'UMIDADE',
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.9,
+                  color: p.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '${data.humidity}%',
+            style: GoogleFonts.spaceGrotesk(
+              fontSize: 28,
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${WeatherService.humidityLabel(data.humidity)} · Orvalho ${data.dewPoint.round()}°',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 11.5,
+              color: p.textSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUvCard(WeatherSnapshot data, AtmosphericPalette p) {
+    final uvNorm = (data.uvIndex / 11.0).clamp(0.0, 1.0);
+    return LiquidGlass(
+      palette: p,
+      borderRadius: 24,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              UiIcon('cloud-sun', size: 15, color: p.accent),
+              const SizedBox(width: 6),
+              Text(
+                'ÍNDICE UV',
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.9,
+                  color: p.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                data.uvIndex.toStringAsFixed(1),
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  WeatherService.uvLabel(data.uvIndex),
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: p.accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(99),
+            child: LinearProgressIndicator(
+              value: uvNorm,
+              minHeight: 5,
+              backgroundColor: p.borderSubtle,
+              valueColor: AlwaysStoppedAnimation<Color>(p.accent),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWindPressureCard(WeatherSnapshot data, AtmosphericPalette p) {
+    return LiquidGlass(
+      palette: p,
+      borderRadius: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Row(
+        children: [
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Subtle sheet handle
-                Center(
-                  child: Container(
-                    width: 38,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: p.borderSubtle,
-                      borderRadius: BorderRadius.circular(99),
+                Row(
+                  children: [
+                    UiIcon('wind', size: 15, color: p.accent),
+                    const SizedBox(width: 6),
+                    Text(
+                      'VENTO',
+                      style: GoogleFonts.spaceGrotesk(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.9,
+                        color: p.textSecondary,
+                      ),
                     ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${data.windSpeed.round()} km/h',
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: p.textPrimary,
                   ),
                 ),
-                const SizedBox(height: 16),
-
-                // Segmented Editorial Tab Bar (Hoje | 10 Dias | Detalhes)
-                Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: p.surfaceStrong,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: p.borderSubtle),
-                  ),
-                  child: Row(
-                    children: [
-                      _sheetTabBtn('Hoje', 0, p),
-                      _sheetTabBtn('10 Dias', 1, p),
-                      _sheetTabBtn('Detalhes', 2, p),
-                    ],
+                Text(
+                  '${WeatherService.windDirLabel(data.windDirection)} · Rajadas ${data.windGusts.round()} km/h',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 11.5,
+                    color: p.textSecondary,
                   ),
                 ),
-
-                const SizedBox(height: 20),
-
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 280),
-                  switchInCurve: Curves.easeOutCubic,
-                  transitionBuilder: (child, anim) => FadeTransition(
-                    opacity: anim,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, 0.04),
-                        end: Offset.zero,
-                      ).animate(anim),
-                      child: child,
+              ],
+            ),
+          ),
+          Container(width: 1, height: 42, color: p.borderSubtle),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    UiIcon('gauge', size: 15, color: p.accent),
+                    const SizedBox(width: 6),
+                    Text(
+                      'PRESSÃO',
+                      style: GoogleFonts.spaceGrotesk(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.9,
+                        color: p.textSecondary,
+                      ),
                     ),
-                  ),
-                  child: _sheetTab == 0
-                      ? _buildTodayView(data, p)
-                      : _sheetTab == 1
-                          ? _buildTenDayView(data.daily10, p)
-                          : _buildDetailsView(data, p),
+                  ],
                 ),
-
-                const SizedBox(height: 20),
-                Center(
-                  child: Text(
-                    'Fontes: ${data.sourcesUsed.join(' + ')}',
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 11.5,
-                      color: p.textMuted,
-                    ),
+                const SizedBox(height: 6),
+                Text(
+                  '${data.pressure.round()} hPa',
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: p.textPrimary,
+                  ),
+                ),
+                Text(
+                  data.pressure < 1008
+                      ? 'Baixa · instável'
+                      : data.pressure > 1020
+                          ? 'Alta · tempo firme'
+                          : 'Normal · estável',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 11.5,
+                    color: p.textSecondary,
                   ),
                 ),
               ],
@@ -398,316 +877,12 @@ class _OverviewTabState extends State<OverviewTab>
     );
   }
 
-  Widget _sheetTabBtn(String label, int index, AtmosphericPalette p) {
-    final active = _sheetTab == index;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() => _sheetTab = index),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          padding: const EdgeInsets.symmetric(vertical: 9),
-          decoration: BoxDecoration(
-            color: active ? p.accent : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Center(
-            child: Text(
-              label,
-              style: GoogleFonts.spaceGrotesk(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: active ? p.accentInk : p.textSecondary,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTodayView(WeatherSnapshot data, AtmosphericPalette p) {
-    return Column(
-      key: const ValueKey('tab-today'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          height: 126,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            itemCount: data.hourly24.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 9),
-            itemBuilder: (context, index) {
-              final h = data.hourly24[index];
-              final selected = index == _selectedHourIdx;
-              return GestureDetector(
-                onTap: () => setState(() => _selectedHourIdx = index),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 240),
-                  width: 66,
-                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-                  decoration: BoxDecoration(
-                    color: selected ? p.accent : p.surfaceStrong,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: selected ? Colors.transparent : p.borderSubtle,
-                    ),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        h.hourLabel,
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: selected ? p.accentInk : p.textSecondary,
-                        ),
-                      ),
-                      WeatherAssetIcon(
-                        weatherCode: h.weatherCode,
-                        isDay: h.isDay,
-                        size: 28,
-                      ),
-                      Text(
-                        h.rainProb >= 20 ? '${h.rainProb}%' : '',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: selected ? p.accentInk : p.accent,
-                        ),
-                      ),
-                      Text(
-                        '${h.temp.round()}°',
-                        style: GoogleFonts.spaceGrotesk(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w700,
-                          color: selected ? p.accentInk : p.textPrimary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 18),
-        InvertedCurveCard(palette: p, hours: data.hourly24),
-      ],
-    );
-  }
-
-  Widget _buildTenDayView(List<DailyPoint> days, AtmosphericPalette p) {
-    if (days.isEmpty) return const SizedBox.shrink();
-    final globalMin = days.map((d) => d.tempMin).reduce(math.min);
-    final globalMax = days.map((d) => d.tempMax).reduce(math.max);
-    final span = math.max(1.0, globalMax - globalMin);
-
-    return Column(
-      key: const ValueKey('tab-10days'),
-      children: List.generate(days.length, (i) {
-        final d = days[i];
-        final startFrac = ((d.tempMin - globalMin) / span).clamp(0.0, 1.0);
-        final endFrac = ((d.tempMax - globalMin) / span).clamp(0.0, 1.0);
-
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 78,
-                child: Text(
-                  _formatDayLabel(d.dateIso, i),
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 13.5,
-                    fontWeight: i == 0 ? FontWeight.w700 : FontWeight.w600,
-                    color: p.textPrimary,
-                  ),
-                ),
-              ),
-              WeatherAssetIcon(weatherCode: d.weatherCode, isDay: true, size: 28),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 36,
-                child: Text(
-                  d.rainProbMax >= 20 ? '${d.rainProbMax}%' : '',
-                  textAlign: TextAlign.right,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: p.accent,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              SizedBox(
-                width: 28,
-                child: Text(
-                  '${d.tempMin.round()}°',
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 13.5,
-                    color: p.textMuted,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, c) {
-                    final left = c.maxWidth * startFrac;
-                    final width = math.max(10.0, c.maxWidth * (endFrac - startFrac));
-                    return Stack(
-                      children: [
-                        Container(
-                          height: 5,
-                          decoration: BoxDecoration(
-                            color: p.borderSubtle,
-                            borderRadius: BorderRadius.circular(99),
-                          ),
-                        ),
-                        Positioned(
-                          left: left,
-                          width: width,
-                          child: Container(
-                            height: 5,
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                colors: [p.textSecondary, p.accent],
-                              ),
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 30,
-                child: Text(
-                  '${d.tempMax.round()}°',
-                  textAlign: TextAlign.right,
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: p.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      }),
-    );
-  }
-
-  Widget _buildDetailsView(WeatherSnapshot data, AtmosphericPalette p) {
-    final rainProbNow = data.hourly24.isNotEmpty ? data.hourly24.first.rainProb : 0;
-    final items = [
-      (
-        icon: 'droplet',
-        title: 'Chuva agora',
-        value: '$rainProbNow%',
-        note: '${data.precipitation.toStringAsFixed(1)} mm acumulados',
-      ),
-      (
-        icon: 'wind',
-        title: 'Vento',
-        value: '${data.windSpeed.round()} km/h',
-        note: 'Rajadas de ${data.windGusts.round()} km/h · ${WeatherService.windDirLabel(data.windDirection)}',
-      ),
-      (
-        icon: 'gauge',
-        title: 'Umidade do ar',
-        value: '${data.humidity}%',
-        note: data.humidity <= 30
-            ? 'Ar seco — hidrate-se'
-            : data.humidity >= 80
-                ? 'Ar bem úmido'
-                : 'Ar confortável',
-      ),
-      (
-        icon: 'cloud-sun',
-        title: 'Sol e Pressão',
-        value: WeatherService.uvLabel(data.uvIndex),
-        note: '${data.pressure.round()} hPa · Orvalho ${data.dewPoint.round()}°',
-      ),
-    ];
-
-    return GridView.builder(
-      key: const ValueKey('tab-details'),
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 12,
-        childAspectRatio: 1.38,
-      ),
-      itemCount: items.length,
-      itemBuilder: (context, i) {
-        final item = items[i];
-        return Container(
-          padding: const EdgeInsets.all(15),
-          decoration: BoxDecoration(
-            color: p.surfaceStrong,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: p.borderSubtle),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  UiIcon(item.icon, size: 16, color: p.accent),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      item.title,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.plusJakartaSans(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: p.textMuted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Text(
-                item.value,
-                style: GoogleFonts.spaceGrotesk(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: p.textPrimary,
-                ),
-              ),
-              Text(
-                item.note,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 11.5,
-                  color: p.textSecondary,
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  String _formatDayLabel(String iso, int index) {
+  String _shortDayLabel(String iso, int index) {
     if (index == 0) return 'Hoje';
     if (index == 1) return 'Amanhã';
     final parts = iso.split('-').map(int.parse).toList();
     final dt = DateTime(parts[0], parts[1], parts[2]);
     const weekdays = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
-    return '${weekdays[dt.weekday - 1]}, ${dt.day}';
+    return weekdays[dt.weekday - 1];
   }
 }

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'screens/home_shell.dart';
+import 'services/background_worker.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await BackgroundWorker.register15MinSync();
   runApp(const WeatherClearApp());
 }
 

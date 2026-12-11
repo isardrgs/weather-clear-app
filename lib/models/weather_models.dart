@@ -72,42 +72,95 @@ class DailyPoint {
     required this.weatherCode,
     required this.tempMax,
     required this.tempMin,
+    required this.apparentMax,
     required this.rainProbMax,
     required this.rainSum,
     required this.uvMax,
+    required this.windMax,
+    required this.sunriseIso,
+    required this.sunsetIso,
   });
 
   final String dateIso;
   final int weatherCode;
   final double tempMax;
   final double tempMin;
+  final double apparentMax;
   final int rainProbMax;
   final double rainSum;
   final double uvMax;
+  final double windMax;
+  final String sunriseIso;
+  final String sunsetIso;
+
+  String get sunriseTime => sunriseIso.length >= 16 ? sunriseIso.substring(11, 16) : '--:--';
+  String get sunsetTime => sunsetIso.length >= 16 ? sunsetIso.substring(11, 16) : '--:--';
 }
 
 enum AlertSeverity { safe, attention, warning, severe }
 
-enum AlertKind { rain, heat, uv, dryness, wind, cold, tempShift, official, safe }
-
-class SmartAlert {
-  const SmartAlert({
+class RainNowcast {
+  const RainNowcast({
+    required this.minutesAway,
+    required this.intensityLabel,
+    required this.precipitationMm,
+    required this.isStorm,
     required this.severity,
-    required this.kind,
-    required this.tag,
-    required this.shortBadge,
+  });
+
+  /// 0 means raining right now; 15, 30, 45, 60 means expected arrival in minutes.
+  final int minutesAway;
+  final String intensityLabel;
+  final double precipitationMm;
+  final bool isStorm;
+  final AlertSeverity severity;
+
+  String get etaLabel =>
+      minutesAway <= 0 ? 'agora' : 'em ~$minutesAway min';
+}
+
+class OfficialAlert {
+  const OfficialAlert({
+    required this.severity,
+    required this.uf,
     required this.title,
-    required this.description,
-    this.source,
+    required this.reason,
+    required this.instructions,
+    this.postedAt,
   });
 
   final AlertSeverity severity;
-  final AlertKind kind;
-  final String tag;
-  final String shortBadge;
+  final String uf;
   final String title;
-  final String description;
-  final String? source;
+  final String reason;
+  final String instructions;
+  final DateTime? postedAt;
+
+  /// True only if the official INMET alert was posted within the last 24 hours.
+  bool get isRecent {
+    if (postedAt == null) return false;
+    return DateTime.now().difference(postedAt!).inHours < 24;
+  }
+}
+
+class DailyAnalysis {
+  const DailyAnalysis({
+    required this.severity,
+    required this.badge,
+    required this.headline,
+    required this.todayDetail,
+    required this.tomorrowDetail,
+    required this.protectionTips,
+    required this.sourcesLabel,
+  });
+
+  final AlertSeverity severity;
+  final String badge;
+  final String headline;
+  final String todayDetail;
+  final String tomorrowDetail;
+  final List<String> protectionTips;
+  final String sourcesLabel;
 }
 
 class WeatherSnapshot {
@@ -124,10 +177,13 @@ class WeatherSnapshot {
     required this.windGusts,
     required this.uvIndex,
     required this.dewPoint,
+    required this.sunriseIso,
+    required this.sunsetIso,
     required this.hourly24,
-    required this.daily10,
-    required this.alerts,
-    required this.dailySummary,
+    required this.daily7,
+    required this.officialAlerts,
+    required this.analysis,
+    required this.nowcast,
     required this.sourcesUsed,
     required this.updatedAt,
   });
@@ -144,10 +200,16 @@ class WeatherSnapshot {
   final double windGusts;
   final double uvIndex;
   final double dewPoint;
+  final String sunriseIso;
+  final String sunsetIso;
   final List<HourlyPoint> hourly24;
-  final List<DailyPoint> daily10;
-  final List<SmartAlert> alerts;
-  final String dailySummary;
+  final List<DailyPoint> daily7;
+  final List<OfficialAlert> officialAlerts;
+  final DailyAnalysis analysis;
+  final RainNowcast? nowcast;
   final List<String> sourcesUsed;
   final DateTime updatedAt;
+
+  String get sunriseTime => sunriseIso.length >= 16 ? sunriseIso.substring(11, 16) : '--:--';
+  String get sunsetTime => sunsetIso.length >= 16 ? sunsetIso.substring(11, 16) : '--:--';
 }

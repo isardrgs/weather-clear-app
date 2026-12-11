@@ -14,7 +14,7 @@ class WeatherService {
   final Dio _dio;
 
   Future<WeatherSnapshot> fetchWeather(SavedLocation location) async {
-    // 1. Primary source: Open-Meteo (fast, keyless, rich hourly/daily)
+    // 1. Primary: Open-Meteo (ECMWF/GFS/ICON high-resolution blend, keyless)
     final openMeteoFuture = _dio.get<Map<String, dynamic>>(
       'https://api.open-meteo.com/v1/forecast',
       queryParameters: {
@@ -24,28 +24,30 @@ class WeatherService {
             'temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m',
         'hourly':
             'temperature_2m,apparent_temperature,relative_humidity_2m,precipitation_probability,precipitation,weather_code,wind_gusts_10m,uv_index,dew_point_2m,is_day',
+        'minutely_15': 'precipitation,weather_code',
+        'forecast_minutely_15': 8,
         'daily':
-            'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,uv_index_max',
-        'forecast_days': 10,
+            'weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,precipitation_sum,precipitation_probability_max,uv_index_max,wind_speed_10m_max,sunrise,sunset',
+        'forecast_days': 8,
         'timezone': 'auto',
       },
     );
 
-    // 2. Secondary consensus source: MET Norway (ECMWF official, keyless)
+    // 2. Secondary reliable consensus: MET Norway (official ECMWF)
     final metNorwayFuture = _fetchMetNorwayConsensus(location.lat, location.lon);
 
-    // 3. Official Brazilian alerts: INMET public JSON mirror (by state UF)
+    // 3. Official Brazilian alerts: INMET public JSON endpoint
     final uf = _extractBrazilianUf(location.admin);
-    final inmetFuture = uf != null ? _fetchInmetAlerts(uf) : Future.value(<SmartAlert>[]);
+    final inmetFuture = uf != null ? _fetchInmetAlerts(uf) : Future.value(<OfficialAlert>[]);
 
     final results = await Future.wait([openMeteoFuture, metNorwayFuture, inmetFuture]);
     final res = results[0] as Response<Map<String, dynamic>>;
     final metConsensus = results[1] as _MetNorwayCheck?;
-    final inmetAlerts = results[2] as List<SmartAlert>;
+    final officialAlerts = results[2] as List<OfficialAlert>;
 
     final sources = <String>['Open-Meteo'];
     if (metConsensus != null) sources.add('MET Norway');
-    if (inmetAlerts.isNotEmpty) sources.add('INMET');
+    if (officialAlerts.isNotEmpty) sources.add('INMET');
 
     final data = res.data!;
     final cur = data['current'] as Map<String, dynamic>;
@@ -53,19 +55,26 @@ class WeatherService {
     final daily = data['daily'] as Map<String, dynamic>;
 
     final hTimes = (hourly['time'] as List).cast<String>();
-    final nowKey = DateTime.now().toIso8601String().substring(0, 13);
+    // Use API's own local current time so any timezone aligns accurately
+    final curTimeIso = (cur['time'] as String?) ?? DateTime.now().toIso8601String();
+    final nowKey = curTimeIso.substring(0, 13);
     int startIdx = hTimes.indexWhere((t) => t.substring(0, 13).compareTo(nowKey) >= 0);
     if (startIdx < 0) startIdx = 0;
 
+    final minutely15 = data['minutely_15'] as Map<String, dynamic>?;
+    final nowcast = parseNowcast15Min(minutely15);
+
     final hourly24 = <HourlyPoint>[];
-    for (int i = startIdx; i < (startIdx + 24).clamp(0, hTimes.length); i++) {
+    for (int i = startIdx; i < (startIdx + 25).clamp(0, hTimes.length); i++) {
       final isNow = i == startIdx;
       hourly24.add(
         HourlyPoint(
           timeIso: hTimes[i],
           hourLabel: isNow ? 'Agora' : hTimes[i].substring(11, 16),
           temp: (hourly['temperature_2m'][i] as num).toDouble(),
-          apparentTemp: ((hourly['apparent_temperature'][i] as num?) ?? (hourly['temperature_2m'][i] as num)).toDouble(),
+          apparentTemp:
+              ((hourly['apparent_temperature'][i] as num?) ?? (hourly['temperature_2m'][i] as num))
+                  .toDouble(),
           humidity: ((hourly['relative_humidity_2m'][i] as num?) ?? 50).round(),
           rainProb: ((hourly['precipitation_probability'][i] as num?) ?? 0).round(),
           rainMm: ((hourly['precipitation'][i] as num?) ?? 0).toDouble(),
@@ -79,17 +88,25 @@ class WeatherService {
     }
 
     final dTimes = (daily['time'] as List).cast<String>();
-    final daily10 = <DailyPoint>[];
-    for (int i = 0; i < dTimes.length; i++) {
-      daily10.add(
+    final sunrises = (daily['sunrise'] as List).cast<String>();
+    final sunsets = (daily['sunset'] as List).cast<String>();
+    final daily7 = <DailyPoint>[];
+    for (int i = 0; i < math.min(7, dTimes.length); i++) {
+      daily7.add(
         DailyPoint(
           dateIso: dTimes[i],
           weatherCode: ((daily['weather_code'][i] as num?) ?? 0).round(),
           tempMax: (daily['temperature_2m_max'][i] as num).toDouble(),
           tempMin: (daily['temperature_2m_min'][i] as num).toDouble(),
+          apparentMax:
+              ((daily['apparent_temperature_max'][i] as num?) ?? (daily['temperature_2m_max'][i] as num))
+                  .toDouble(),
           rainProbMax: ((daily['precipitation_probability_max'][i] as num?) ?? 0).round(),
           rainSum: ((daily['precipitation_sum'][i] as num?) ?? 0).toDouble(),
           uvMax: ((daily['uv_index_max'][i] as num?) ?? 0).toDouble(),
+          windMax: ((daily['wind_speed_10m_max'][i] as num?) ?? 0).toDouble(),
+          sunriseIso: i < sunrises.length ? sunrises[i] : '',
+          sunsetIso: i < sunsets.length ? sunsets[i] : '',
         ),
       );
     }
@@ -99,22 +116,14 @@ class WeatherService {
     final humidity = ((cur['relative_humidity_2m'] as num?) ?? 50).round();
     final windGusts = ((cur['wind_gusts_10m'] as num?) ?? 0).toDouble();
 
-    final alerts = _buildSmartAlerts(
+    final analysis = _buildDailyAnalysis(
       currentTemp: currentTemp,
       apparentTemp: apparentTemp,
       humidity: humidity,
-      currentGust: windGusts,
       next24: hourly24,
-      today: daily10.isNotEmpty ? daily10.first : null,
+      today: daily7.isNotEmpty ? daily7[0] : null,
+      tomorrow: daily7.length > 1 ? daily7[1] : null,
       metConsensus: metConsensus,
-      officialAlerts: inmetAlerts,
-    );
-
-    final summary = _buildPlainSummary(
-      temp: currentTemp,
-      apparent: apparentTemp,
-      humidity: humidity,
-      next24: hourly24,
     );
 
     return WeatherSnapshot(
@@ -130,16 +139,65 @@ class WeatherService {
       windGusts: windGusts,
       uvIndex: hourly24.isNotEmpty ? hourly24.first.uvIndex : 0,
       dewPoint: hourly24.isNotEmpty ? hourly24.first.dewPoint : 0,
+      sunriseIso: daily7.isNotEmpty ? daily7.first.sunriseIso : '',
+      sunsetIso: daily7.isNotEmpty ? daily7.first.sunsetIso : '',
       hourly24: hourly24,
-      daily10: daily10,
-      alerts: alerts,
-      dailySummary: summary,
+      daily7: daily7,
+      officialAlerts: officialAlerts,
+      analysis: analysis,
+      nowcast: nowcast,
       sourcesUsed: sources,
       updatedAt: DateTime.now(),
     );
   }
 
-  /// Cross-checks Open-Meteo against MET Norway (official ECMWF model, free & keyless).
+  /// Parses Open-Meteo's 15-minute resolution data (next 2 hours) to compute
+  /// an exact rain ETA (0, 15, 30, 45, 60 min) and intensity class.
+  static RainNowcast? parseNowcast15Min(Map<String, dynamic>? minutely15) {
+    if (minutely15 == null) return null;
+    final precips = (minutely15['precipitation'] as List?) ?? [];
+    final codes = (minutely15['weather_code'] as List?) ?? [];
+    final slots = math.min(6, precips.length); // 0..75 min ahead
+
+    for (int i = 0; i < slots; i++) {
+      final mm15 = ((precips[i] as num?) ?? 0).toDouble();
+      final code = i < codes.length ? ((codes[i] as num?) ?? 0).round() : 0;
+      final isStorm = code >= 95;
+      // Convert 15-min accumulation to approximate hourly rate (mm/h)
+      final ratePerHour = mm15 * 4.0;
+
+      if (isStorm || mm15 >= 0.15) {
+        final minutesAway = i * 15;
+        if (isStorm || ratePerHour >= 7.0) {
+          return RainNowcast(
+            minutesAway: minutesAway,
+            intensityLabel: isStorm ? 'Tempestade' : 'Chuva forte',
+            precipitationMm: ratePerHour,
+            isStorm: isStorm,
+            severity: AlertSeverity.severe,
+          );
+        }
+        if (ratePerHour >= 2.2) {
+          return RainNowcast(
+            minutesAway: minutesAway,
+            intensityLabel: 'Chuva moderada',
+            precipitationMm: ratePerHour,
+            isStorm: false,
+            severity: AlertSeverity.warning,
+          );
+        }
+        return RainNowcast(
+          minutesAway: minutesAway,
+          intensityLabel: 'Chuva leve',
+          precipitationMm: ratePerHour,
+          isStorm: false,
+          severity: AlertSeverity.attention,
+        );
+      }
+    }
+    return null;
+  }
+
   Future<_MetNorwayCheck?> _fetchMetNorwayConsensus(double lat, double lon) async {
     try {
       final res = await _dio.get<Map<String, dynamic>>(
@@ -172,8 +230,7 @@ class WeatherService {
     }
   }
 
-  /// Fetches active official INMET alerts for Brazilian states via public JSON API.
-  Future<List<SmartAlert>> _fetchInmetAlerts(String uf) async {
+  Future<List<OfficialAlert>> _fetchInmetAlerts(String uf) async {
     try {
       final res = await _dio.get<dynamic>(
         'https://radarmeteorologico.com.br/api/v1/alertas',
@@ -188,35 +245,46 @@ class WeatherService {
           ? raw
           : (raw is Map<String, dynamic> ? (raw['alertas'] as List? ?? raw['data'] as List? ?? []) : []);
 
-      final alerts = <SmartAlert>[];
-      final seenTitles = <String>{};
+      final alerts = <OfficialAlert>[];
+      final seen = <String>{};
       for (final item in list) {
         if (item is! Map) continue;
-        final sevText = (item['severidade'] ?? item['nivel'] ?? '').toString().toLowerCase();
-        final desc = (item['descricao'] ?? item['evento'] ?? 'Aviso oficial em vigor').toString().trim();
-        final normKey = desc.toLowerCase();
-        if (seenTitles.contains(normKey)) continue;
-        seenTitles.add(normKey);
+        final title = (item['descricao'] ?? item['evento'] ?? 'Aviso Meteorológico').toString().trim();
+        if (seen.contains(title.toLowerCase())) continue;
+        seen.add(title.toLowerCase());
 
-        final instructions = (item['instrucoes'] ?? item['riscos'] ?? '').toString().trim();
+        final sevText = (item['severidade'] ?? item['nivel'] ?? '').toString().toLowerCase();
+        final reason = (item['riscos'] ?? item['aviso'] ?? '').toString().trim();
+        final instructions = (item['instrucoes'] ?? '').toString().trim();
+
         final severity = sevText.contains('grande') || sevText.contains('vermelho')
             ? AlertSeverity.severe
             : sevText.contains('perigo') || sevText.contains('laranja')
                 ? AlertSeverity.warning
                 : AlertSeverity.attention;
 
-        alerts.add(SmartAlert(
+        final rawDate = (item['inicio'] ??
+                item['data_inicio'] ??
+                item['publicado_em'] ??
+                item['created_at'] ??
+                '')
+            .toString()
+            .trim();
+        final postedAt = rawDate.isNotEmpty ? DateTime.tryParse(rawDate) : null;
+
+        alerts.add(OfficialAlert(
           severity: severity,
-          kind: AlertKind.official,
-          tag: 'INMET · $uf',
-          shortBadge: 'OFICIAL',
-          title: desc,
-          description: instructions.isNotEmpty
+          uf: uf,
+          title: title,
+          reason: reason.isNotEmpty
+              ? reason
+              : 'Boletim oficial emitido pelo INMET para a região ($uf).',
+          instructions: instructions.isNotEmpty
               ? instructions
-              : 'Boletim oficial ativo para o estado ($uf).',
-          source: 'INMET',
+              : 'Acompanhe as condições locais e evite áreas de risco durante o período do aviso.',
+          postedAt: postedAt,
         ));
-        if (alerts.length >= 1) break; // Never flood with duplicate state bulletins
+        if (alerts.length >= 1) break;
       }
       return alerts;
     } catch (_) {
@@ -224,226 +292,131 @@ class WeatherService {
     }
   }
 
-  List<SmartAlert> _buildSmartAlerts({
+  /// Our own plain-language daily + tomorrow analysis with actionable protection tips.
+  DailyAnalysis _buildDailyAnalysis({
     required double currentTemp,
     required double apparentTemp,
     required int humidity,
-    required double currentGust,
     required List<HourlyPoint> next24,
     required DailyPoint? today,
+    required DailyPoint? tomorrow,
     required _MetNorwayCheck? metConsensus,
-    required List<SmartAlert> officialAlerts,
   }) {
-    final alerts = <SmartAlert>[...officialAlerts];
-    if (next24.isEmpty) return alerts;
+    final todayMax = today?.tempMax ?? currentTemp;
+    final todayFeelsMax = today?.apparentMax ?? apparentTemp;
+    final todayUv = today?.uvMax ?? 0;
+    final todayRainProb = today?.rainProbMax ?? 0;
+    final todayRainMm = today?.rainSum ?? 0;
 
-    final next4 = next24.take(4).toList();
-    final next12 = next24.take(12).toList();
+    final minHum = next24.isNotEmpty
+        ? math.min(humidity, next24.take(12).map((e) => e.humidity).reduce(math.min))
+        : humidity;
 
-    // 1. RAIN & STORM (with Multi-API confirmation when MET Norway is available)
-    final storm = next4.where((s) => const [95, 96, 99].contains(s.weatherCode)).firstOrNull;
-    final heavy = next4.where((s) => s.rainMm >= 3.0 || s.rainProb >= 75).firstOrNull;
-    final light = next4.where((s) => s.rainMm >= 0.4 || s.rainProb >= 45).firstOrNull;
-    final metConfirmsRain = metConsensus != null && metConsensus.rainNext6h >= 0.5;
-    final rainSource = metConfirmsRain ? 'Confirmado: Open-Meteo + MET Norway' : 'Open-Meteo';
+    final tips = <String>[];
+    AlertSeverity severity = AlertSeverity.safe;
+    String badge = 'ANÁLISE DO DIA';
+    String headline = 'Dia tranquilo e confortável';
 
-    if (storm != null) {
-      alerts.add(SmartAlert(
-        severity: AlertSeverity.severe,
-        kind: AlertKind.rain,
-        tag: 'Tempestade',
-        shortBadge: storm.hourLabel,
-        title: 'Chuva forte com raios perto das ${storm.hourLabel}',
-        description:
-            'Previsão de ${storm.rainMm.toStringAsFixed(1)} mm/h (${storm.rainProb}%). Evite áreas abertas.',
-        source: rainSource,
-      ));
-    } else if (heavy != null) {
-      alerts.add(SmartAlert(
-        severity: AlertSeverity.warning,
-        kind: AlertKind.rain,
-        tag: 'Chuva Forte',
-        shortBadge: heavy.hourLabel,
-        title: 'Chuva moderada a forte prevista (${heavy.hourLabel})',
-        description:
-            'Estimativa de ${heavy.rainMm.toStringAsFixed(1)} mm (${heavy.rainProb}%). Leve guarda-chuva.',
-        source: rainSource,
-      ));
-    } else if (light != null || metConfirmsRain) {
-      final hh = light?.hourLabel ?? 'próx. 6h';
-      alerts.add(SmartAlert(
-        severity: AlertSeverity.attention,
-        kind: AlertKind.rain,
-        tag: 'Chuva Leve',
-        shortBadge: hh,
-        title: 'Pode chover fraco ($hh)',
-        description: light != null
-            ? 'Chance de ${light.rainProb}% (${light.rainMm.toStringAsFixed(1)} mm). Vale levar guarda-chuva.'
-            : 'MET Norway indica chuva leve nas próximas 6h (${metConsensus!.rainNext6h.toStringAsFixed(1)} mm).',
-        source: rainSource,
-      ));
+    // Today's dominant condition
+    final isHotToday = todayFeelsMax >= 31 || todayMax >= 30;
+    final isExtremeHeatToday = todayFeelsMax >= 37 || todayMax >= 35;
+    final isRainyToday = todayRainProb >= 55 || todayRainMm >= 2.5 || (metConsensus?.rainNext6h ?? 0) >= 1.0;
+    final isStormToday = next24.take(12).any((h) => h.weatherCode >= 95);
+    final isHighUvToday = todayUv >= 6;
+    final isDryToday = minHum <= 30;
+
+    if (isStormToday) {
+      severity = AlertSeverity.severe;
+      badge = 'ATENÇÃO · TEMPESTADE';
+      headline = 'Possibilidade de chuva forte e trovoadas hoje';
+      tips.add('Evite áreas abertas e estacionar sob árvores durante pancadas fortes.');
+      tips.add('Leve guarda-chuva ou capa reforçada ao sair.');
+    } else if (isExtremeHeatToday) {
+      severity = AlertSeverity.severe;
+      badge = 'CALOR EXTREMO';
+      headline = 'Calor muito forte hoje — sensação de até ${todayFeelsMax.round()}°C';
+      tips.add('Beba água com frequência, mesmo sem sede, e use roupas bem leves.');
+      tips.add('Evite exposição direta ao sol e esforço físico entre 11h e 16h.');
+    } else if (isHotToday) {
+      severity = AlertSeverity.warning;
+      badge = 'DIA QUENTE';
+      headline = 'Calor intenso hoje, com máxima de ${todayMax.round()}°C';
+      tips.add('Mantenha uma garrafa de água por perto e prefira ambientes ventilados.');
+    } else if (isRainyToday) {
+      severity = AlertSeverity.attention;
+      badge = 'CHUVA PREVISTA';
+      headline = 'Chuva prevista ao longo do dia ($todayRainProb% de chance)';
+      tips.add('Leve guarda-chuva antes de sair de casa.');
+    } else if (todayMax <= 17) {
+      severity = AlertSeverity.attention;
+      badge = 'DIA FRIO';
+      headline = 'Temperatura amena a fria hoje (máxima de ${todayMax.round()}°C)';
+      tips.add('Separe um agasalho para o fim da tarde e a noite.');
     }
 
-    // 2. HEAT ALERTS (Extreme Heat / Strong Heat)
-    final peakTemp = math.max(
-      currentTemp,
-      next12.map((e) => e.temp).reduce(math.max),
-    );
-    final peakFeels = math.max(
-      apparentTemp,
-      next12.map((e) => e.apparentTemp).reduce(math.max),
-    );
-    final metConfirmsHeat = metConsensus != null && metConsensus.maxTemp6h >= 31;
-    final heatSource = metConfirmsHeat ? 'Confirmado: Open-Meteo + MET Norway' : 'Open-Meteo';
-
-    if (peakFeels >= 38 || peakTemp >= 36) {
-      alerts.add(SmartAlert(
-        severity: AlertSeverity.severe,
-        kind: AlertKind.heat,
-        tag: 'Calor Extremo',
-        shortBadge: '${peakFeels.round()}°',
-        title: 'Calor muito forte — sensação de até ${peakFeels.round()}°C',
-        description:
-            'Beba bastante água, use roupas leves e evite sol direto nos horários mais quentes.',
-        source: heatSource,
-      ));
-    } else if (peakFeels >= 32 || peakTemp >= 31) {
-      alerts.add(SmartAlert(
-        severity: AlertSeverity.warning,
-        kind: AlertKind.heat,
-        tag: 'Calor Intenso',
-        shortBadge: '${peakFeels.round()}°',
-        title: 'Dia quente com sensação de até ${peakFeels.round()}°C',
-        description:
-            'Hidrate-se com frequência e prefira sombra entre 11h e 16h.',
-        source: heatSource,
-      ));
+    if (isHighUvToday) {
+      if (severity == AlertSeverity.safe) {
+        severity = AlertSeverity.attention;
+        badge = 'SOL FORTE · UV ${todayUv.round()}';
+        headline = 'Radiação solar alta hoje (UV ${todayUv.round()})';
+      }
+      tips.add('Passe protetor solar (FPS 30+), use óculos escuros e boné sob o sol.');
     }
 
-    // 3. UV INDEX ALERT (only if not already showing severe heat to avoid repetition)
-    final peakUv = math.max(
-      today?.uvMax ?? 0,
-      next12.map((e) => e.uvIndex).reduce(math.max),
-    );
-    if (peakUv >= 8 && !alerts.any((a) => a.kind == AlertKind.heat)) {
-      alerts.add(SmartAlert(
-        severity: AlertSeverity.warning,
-        kind: AlertKind.uv,
-        tag: 'Sol Muito Forte',
-        shortBadge: 'UV ${peakUv.round()}',
-        title: 'Radiação solar muito alta hoje (UV ${peakUv.round()})',
-        description: 'Use protetor solar, óculos escuros e boné entre 10h e 15h.',
-        source: 'Open-Meteo',
-      ));
-    } else if (peakUv >= 6 && !alerts.any((a) => a.kind == AlertKind.heat)) {
-      alerts.add(SmartAlert(
-        severity: AlertSeverity.attention,
-        kind: AlertKind.uv,
-        tag: 'Sol Forte',
-        shortBadge: 'UV ${peakUv.round()}',
-        title: 'Índice UV alto ao longo do dia',
-        description: 'Recomendado usar protetor solar ao sair sob sol direto.',
-        source: 'Open-Meteo',
-      ));
+    if (isDryToday) {
+      tips.add('Umidade baixa ($minHum%): hidrate-se bem e evite exercícios sob sol forte.');
     }
 
-    // 4. LOW HUMIDITY / DRY AIR ALERT
-    final minHumidity = math.min(
-      humidity,
-      next12.map((e) => e.humidity).reduce(math.min),
-    );
-    if (minHumidity <= 25) {
-      alerts.add(SmartAlert(
-        severity: AlertSeverity.warning,
-        kind: AlertKind.dryness,
-        tag: 'Ar Muito Seco',
-        shortBadge: '$minHumidity%',
-        title: 'Umidade baixa de até $minHumidity%',
-        description: 'Beba água mesmo sem sede e evite exercícios intensos ao sol.',
-        source: 'Open-Meteo',
-      ));
-    }
+    // Today's plain summary sentence
+    final todayParts = <String>[
+      'Hoje varia entre ${(today?.tempMin ?? currentTemp).round()}° e ${todayMax.round()}°C',
+      if (isHighUvToday) 'com sol forte (UV ${todayUv.round()})' else 'com UV ${uvLabel(todayUv).toLowerCase()}',
+      if (isRainyToday) 'e chance de chuva de $todayRainProb% (${todayRainMm.toStringAsFixed(1)} mm).' else 'e pouca chance de chuva.',
+    ];
+    final todayDetail = todayParts.join(', ');
 
-    // 5. COLD / SUDDEN TEMPERATURE DROP
-    final minFeels = next12.map((e) => e.apparentTemp).reduce(math.min);
-    if (minFeels <= 10) {
-      alerts.add(SmartAlert(
-        severity: AlertSeverity.attention,
-        kind: AlertKind.cold,
-        tag: 'Frio Forte',
-        shortBadge: '${minFeels.round()}°',
-        title: 'Sensação de frio de até ${minFeels.round()}°C',
-        description: 'Separe um agasalho mais quente antes de sair.',
-        source: 'Open-Meteo',
-      ));
-    }
+    // Tomorrow's forward-looking warning!
+    String tomorrowDetail = 'Amanhã segue com tempo estável.';
+    if (tomorrow != null) {
+      final tomHot = tomorrow.apparentMax >= 31 || tomorrow.tempMax >= 30;
+      final tomHighUv = tomorrow.uvMax >= 7;
+      final tomRain = tomorrow.rainProbMax >= 55 || tomorrow.rainSum >= 2.5;
 
-    if (next24.length >= 7) {
-      final delta = next24[6].temp - next24[0].temp;
-      if (delta <= -5) {
-        alerts.add(SmartAlert(
-          severity: AlertSeverity.attention,
-          kind: AlertKind.tempShift,
-          tag: 'Virada no Tempo',
-          shortBadge: '${delta.round()}°',
-          title: 'Vai esfriar ${delta.abs().round()}°C nas próximas 6 horas',
-          description:
-              'Temperatura cai de ${next24[0].temp.round()}° para ${next24[6].temp.round()}°C. Leve uma blusa.',
-          source: 'Open-Meteo',
-        ));
+      if (tomHot && tomHighUv) {
+        tomorrowDetail =
+            'Amanhã será bem quente (até ${tomorrow.tempMax.round()}°C) e com muito sol (UV ${tomorrow.uvMax.round()}) — já deixe protetor solar e roupas leves separados.';
+      } else if (tomHighUv) {
+        tomorrowDetail =
+            'Amanhã terá muito sol forte (UV ${tomorrow.uvMax.round()}, máx. ${tomorrow.tempMax.round()}°C) — proteja a pele ao sair.';
+      } else if (tomHot) {
+        tomorrowDetail =
+            'Amanhã o calor continua forte, chegando a ${tomorrow.tempMax.round()}°C (sensação de ${tomorrow.apparentMax.round()}°C).';
+      } else if (tomRain) {
+        tomorrowDetail =
+            'Amanhã tem previsão de chuva (${tomorrow.rainProbMax}% de chance, ${tomorrow.rainSum.toStringAsFixed(1)} mm) — já se programe com guarda-chuva.';
+      } else {
+        tomorrowDetail =
+            'Amanhã fica entre ${tomorrow.tempMin.round()}° e ${tomorrow.tempMax.round()}°C, com ${wmoShortLabel(tomorrow.weatherCode).toLowerCase()}.';
       }
     }
 
-    // 6. STRONG WIND GUSTS
-    final maxGust = next4.fold<double>(currentGust, (prev, s) => s.windGust > prev ? s.windGust : prev);
-    if (maxGust >= 45) {
-      alerts.add(SmartAlert(
-        severity: maxGust >= 65 ? AlertSeverity.warning : AlertSeverity.attention,
-        kind: AlertKind.wind,
-        tag: 'Vento Forte',
-        shortBadge: '${maxGust.round()} km/h',
-        title: 'Rajadas de até ${maxGust.round()} km/h',
-        description: 'Atenção com objetos soltos e árvores ao caminhar.',
-        source: 'Open-Meteo',
-      ));
+    if (tips.isEmpty) {
+      tips.add('Clima agradável para atividades ao ar livre. Mantenha a hidratação normal.');
     }
 
-    // Deduplicate by kind & keep at most 2 highest-priority unique advisories
-    final uniqueByKind = <AlertKind, SmartAlert>{};
-    for (final a in alerts) {
-      final existing = uniqueByKind[a.kind];
-      if (existing == null || a.severity.index > existing.severity.index) {
-        uniqueByKind[a.kind] = a;
-      }
-    }
-    final deduped = uniqueByKind.values.toList()
-      ..sort((a, b) => b.severity.index.compareTo(a.severity.index));
+    final sourcesLabel = metConsensus != null
+        ? 'Baseado no consenso Open-Meteo + MET Norway'
+        : 'Baseado em Open-Meteo (ECMWF)';
 
-    return deduped.take(2).toList();
-  }
-
-  String _buildPlainSummary({
-    required double temp,
-    required double apparent,
-    required int humidity,
-    required List<HourlyPoint> next24,
-  }) {
-    final rainSoon = next24.take(4).any((h) => h.rainProb >= 45 || h.rainMm >= 0.5);
-    final tempWord = apparent >= 33
-        ? 'Muito calor e abafamento'
-        : apparent >= 27
-            ? 'Tempo quente'
-            : apparent <= 15
-                ? 'Tempo frio'
-                : 'Temperatura agradável';
-
-    final rainPart = rainSoon
-        ? 'com chance de chuva nas próximas horas.'
-        : humidity <= 32
-            ? 'com ar seco e sem chuva prevista.'
-            : 'e sem chuva prevista por enquanto.';
-
-    return '$tempWord, $rainPart';
+    return DailyAnalysis(
+      severity: severity,
+      badge: badge,
+      headline: headline,
+      todayDetail: todayDetail,
+      tomorrowDetail: tomorrowDetail,
+      protectionTips: tips.take(3).toList(),
+      sourcesLabel: sourcesLabel,
+    );
   }
 
   Future<List<SavedLocation>> searchCities(String query) async {
@@ -512,24 +485,29 @@ class WeatherService {
   }
 
   static String uvLabel(double uv) {
-    if (uv < 3) return 'UV Baixo';
-    if (uv < 6) return 'UV Moderado';
-    if (uv < 8) return 'UV Alto';
-    if (uv < 11) return 'UV Muito alto';
-    return 'UV Extremo';
+    if (uv < 3) return 'Baixo';
+    if (uv < 6) return 'Moderado';
+    if (uv < 8) return 'Alto';
+    if (uv < 11) return 'Muito alto';
+    return 'Extremo';
+  }
+
+  static String humidityLabel(int h) {
+    if (h <= 25) return 'Muito seco';
+    if (h <= 38) return 'Ar seco';
+    if (h >= 82) return 'Muito úmido';
+    return 'Confortável';
   }
 
   static String wmoHeadline(int code, bool isDay) {
-    if (code == 0) return isDay ? 'Céu aberto\ne limpo' : 'Noite de\ncéu aberto';
-    if (code == 1 || code == 2) return isDay ? 'Sol entre\npoucas nuvens' : 'Noite com\npoucas nuvens';
-    if (code == 3) return isDay ? 'Céu\nnublado' : 'Noite\nnublada';
-    if (code == 45 || code == 48) return isDay ? 'Neblina\nna região' : 'Névoa\nnoturna';
-    if (code >= 51 && code <= 57) return isDay ? 'Garoa\nleve' : 'Noite com\ngaroa';
-    if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) {
-      return isDay ? 'Chuva\nna região' : 'Noite\nchuvosa';
-    }
-    if (code >= 95) return isDay ? 'Chuva forte\ne trovoadas' : 'Tempestade\nnoturna';
-    return isDay ? 'Tempo\nestável' : 'Noite\nestável';
+    if (code == 0) return isDay ? 'Céu aberto' : 'Noite limpa';
+    if (code == 1 || code == 2) return isDay ? 'Sol entre nuvens' : 'Poucas nuvens';
+    if (code == 3) return 'Céu nublado';
+    if (code == 45 || code == 48) return 'Neblina';
+    if (code >= 51 && code <= 57) return 'Garoa leve';
+    if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return 'Chuva na região';
+    if (code >= 95) return 'Tempestade';
+    return 'Tempo estável';
   }
 
   static String wmoShortLabel(int code) {
@@ -541,6 +519,25 @@ class WeatherService {
     if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return 'Chuva';
     if (code >= 95) return 'Tempestade';
     return 'Estável';
+  }
+
+  static String dayGuidance(DailyPoint day) {
+    if (day.weatherCode >= 95) {
+      return 'Possibilidade de trovoadas. Evite locais abertos durante a chuva forte e leve guarda-chuva.';
+    }
+    if (day.apparentMax >= 35 || day.tempMax >= 34) {
+      return 'Calor muito intenso previsto. Hidrate-se constantemente, use roupas leves e evite sol direto à tarde.';
+    }
+    if (day.rainProbMax >= 55 || day.rainSum >= 2.5) {
+      return 'Chuva prevista ao longo do dia (${day.rainSum.toStringAsFixed(1)} mm). Vale levar guarda-chuva.';
+    }
+    if (day.uvMax >= 7) {
+      return 'Sol forte durante o dia (UV ${day.uvMax.round()}). Use protetor solar e óculos escuros ao sair.';
+    }
+    if (day.tempMax <= 18) {
+      return 'Dia mais frio. Separe um agasalho confortável, principalmente para a manhã e a noite.';
+    }
+    return 'Dia equilibrado e agradável, ideal para atividades ao ar livre.';
   }
 }
 

@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/weather_models.dart';
+import '../services/notification_service.dart';
 import '../services/weather_service.dart';
 import '../theme/atmospheric_theme.dart';
 import '../widgets/living_sky.dart';
+import '../widgets/phone_notification_banner.dart';
 import 'locations_tab.dart';
 import 'overview_tab.dart';
 
@@ -53,6 +55,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _bootstrap() async {
+    await NotificationService.instance.init();
     await _loadSavedLocations();
     await _fetchActive();
     _warmUpOthers();
@@ -99,6 +102,11 @@ class _HomeShellState extends State<HomeShell> {
         _cache[loc.id] = snap;
         _loading = false;
       });
+      // Automatically evaluate live alerts (with 2-hour cooldown)
+      NotificationService.instance.evaluateAndNotify(
+        location: loc,
+        snapshot: snap,
+      );
     } catch (_) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -134,9 +142,11 @@ class _HomeShellState extends State<HomeShell> {
       ),
       child: Stack(
         children: [
-          LivingSky(
-            palette: palette,
-            weatherCode: activeSnap?.weatherCode ?? 0,
+          RepaintBoundary(
+            child: LivingSky(
+              palette: palette,
+              weatherCode: activeSnap?.weatherCode ?? 0,
+            ),
           ),
           Scaffold(
             backgroundColor: Colors.transparent,
@@ -202,6 +212,7 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ),
           ),
+          PhoneNotificationBanner(palette: palette),
         ],
       ),
     );
