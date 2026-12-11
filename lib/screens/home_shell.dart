@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/weather_models.dart';
 import '../services/notification_service.dart';
 import '../services/weather_service.dart';
+import '../services/widget_sync_service.dart';
 import '../theme/atmospheric_theme.dart';
 import '../widgets/living_sky.dart';
 import '../widgets/phone_notification_banner.dart';
@@ -102,11 +103,12 @@ class _HomeShellState extends State<HomeShell> {
         _cache[loc.id] = snap;
         _loading = false;
       });
-      // Automatically evaluate live alerts (with 2-hour cooldown)
+      // Automatically evaluate live alerts (with 2-hour cooldown) & sync Android widget
       NotificationService.instance.evaluateAndNotify(
         location: loc,
         snapshot: snap,
       );
+      WidgetSyncService.sync(loc, snap);
     } catch (_) {
       if (!mounted) return;
       setState(() => _loading = false);

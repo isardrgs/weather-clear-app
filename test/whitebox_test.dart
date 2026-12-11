@@ -1,6 +1,7 @@
 import 'package:aerea_weather/models/weather_models.dart';
 import 'package:aerea_weather/services/notification_service.dart';
 import 'package:aerea_weather/services/weather_service.dart';
+import 'package:aerea_weather/services/widget_sync_service.dart';
 import 'package:aerea_weather/theme/atmospheric_theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -172,6 +173,12 @@ void main() {
         snapshot: snap,
       );
       expect(second, isFalse);
+
+      // Android Widget payload prioritizes imminent 15-min nowcast
+      final widgetPayload = WidgetSyncService.buildPayload(loc, snap);
+      expect(widgetPayload.shortAlert, 'Chuva moderada em ~15 min');
+      expect(widgetPayload.alertLevel, 'warning');
+      expect(widgetPayload.temp, '26°');
     });
   });
 }

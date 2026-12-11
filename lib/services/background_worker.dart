@@ -5,6 +5,7 @@ import 'package:workmanager/workmanager.dart';
 import '../models/weather_models.dart';
 import 'notification_service.dart';
 import 'weather_service.dart';
+import 'widget_sync_service.dart';
 
 const String kWeatherPeriodicTask = 'weather_clear_15min_check';
 
@@ -34,6 +35,7 @@ void weatherCallbackDispatcher() {
 
       final service = WeatherService();
       final snap = await service.fetchWeather(target);
+      await WidgetSyncService.sync(target, snap);
       await NotificationService.instance.evaluateAndNotify(
         location: target,
         snapshot: snap,
