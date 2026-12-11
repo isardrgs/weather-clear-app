@@ -16,22 +16,15 @@ void weatherCallbackDispatcher() {
       await NotificationService.instance.init();
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString('aerea_locations_v1');
+      if (raw == null) return true; // Do not notify for any default/wrong state!
 
-      SavedLocation target = const SavedLocation(
-        id: 'sp',
-        tag: 'Principal',
-        name: 'São Paulo',
-        admin: 'SP',
-        lat: -23.5505,
-        lon: -46.6333,
-      );
+      final list = (jsonDecode(raw) as List)
+          .map((e) => SavedLocation.fromJson(e as Map<String, dynamic>))
+          .toList();
+      if (list.isEmpty) return true;
 
-      if (raw != null) {
-        final list = (jsonDecode(raw) as List)
-            .map((e) => SavedLocation.fromJson(e as Map<String, dynamic>))
-            .toList();
-        if (list.isNotEmpty) target = list.first;
-      }
+      // Always prioritize the user's real GPS location so alerts match their actual state
+      final target = list.where((l) => l.id == 'gps').firstOrNull ?? list.first;
 
       final service = WeatherService();
       final snap = await service.fetchWeather(target);
@@ -59,8 +52,6 @@ class BackgroundWorker {
         constraints: Constraints(networkType: NetworkType.connected),
         existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
       );
-    } catch (_) {
-      // Ignore on unsupported desktop targets
-    }
+    } catch (_) {}
   }
 }

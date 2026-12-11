@@ -36,8 +36,8 @@ class WeatherService {
     // 2. Secondary reliable consensus: MET Norway (official ECMWF)
     final metNorwayFuture = _fetchMetNorwayConsensus(location.lat, location.lon);
 
-    // 3. Official Brazilian alerts: INMET public JSON endpoint
-    final uf = _extractBrazilianUf(location.admin);
+    // 3. Official Brazilian alerts: INMET public JSON endpoint (strictly user's state UF)
+    final uf = extractBrazilianUf(location.admin);
     final inmetFuture = uf != null ? _fetchInmetAlerts(uf) : Future.value(<OfficialAlert>[]);
 
     final results = await Future.wait([openMeteoFuture, metNorwayFuture, inmetFuture]);
@@ -247,8 +247,13 @@ class WeatherService {
 
       final alerts = <OfficialAlert>[];
       final seen = <String>{};
+      final targetUf = uf.toUpperCase();
       for (final item in list) {
         if (item is! Map) continue;
+
+        // Strictly verify the alert belongs to the user's state (never another state!)
+        if (!_alertMatchesUf(item, targetUf)) continue;
+
         final title = (item['descricao'] ?? item['evento'] ?? 'Aviso Meteorológico').toString().trim();
         if (seen.contains(title.toLowerCase())) continue;
         seen.add(title.toLowerCase());
@@ -445,8 +450,41 @@ class WeatherService {
     }).toList();
   }
 
-  static String? _extractBrazilianUf(String admin) {
-    final normalized = admin.trim().toLowerCase();
+  /// Verifies that an INMET JSON alert explicitly applies to [targetUf].
+  static bool _alertMatchesUf(Map<dynamic, dynamic> item, String targetUf) {
+    final fields = [
+      item['uf'],
+      item['estado'],
+      item['estados'],
+      item['sigla_uf'],
+      item['regioes'],
+      item['areas'],
+    ];
+    final hasAnyStateField = fields.any((f) => f != null && f.toString().trim().isNotEmpty);
+    if (!hasAnyStateField) return true; // Endpoint already filtered by ?uf= and omitted field
+
+    final ufRegex = RegExp(r'(^|[^A-Z])' + RegExp.escape(targetUf) + r'([^A-Z]|$)');
+    for (final f in fields) {
+      if (f == null) continue;
+      if (f is List) {
+        for (final entry in f) {
+          final txt = entry.toString().toUpperCase().trim();
+          if (txt == targetUf || extractBrazilianUf(txt) == targetUf || ufRegex.hasMatch(txt)) {
+            return true;
+          }
+        }
+      } else {
+        final txt = f.toString().toUpperCase().trim();
+        if (txt == targetUf || extractBrazilianUf(txt) == targetUf || ufRegex.hasMatch(txt)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static String? extractBrazilianUf(String admin) {
+    if (admin.trim().isEmpty) return null;
     const map = {
       'ac': 'AC', 'acre': 'AC',
       'al': 'AL', 'alagoas': 'AL',
@@ -476,7 +514,14 @@ class WeatherService {
       'se': 'SE', 'sergipe': 'SE',
       'to': 'TO', 'tocantins': 'TO',
     };
-    return map[normalized];
+
+    // Support both "SP" / "Goiás" and "Goiânia, GO" / "Campinas, São Paulo"
+    final parts = admin.split(',').map((s) => s.trim().toLowerCase()).toList().reversed;
+    for (final part in parts) {
+      final hit = map[part];
+      if (hit != null) return hit;
+    }
+    return null;
   }
 
   static String windDirLabel(int deg) {

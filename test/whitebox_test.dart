@@ -111,6 +111,11 @@ void main() {
       expect(WeatherService.humidityLabel(35), 'Ar seco');
       expect(WeatherService.humidityLabel(60), 'Confortável');
       expect(WeatherService.humidityLabel(88), 'Muito úmido');
+
+      expect(WeatherService.extractBrazilianUf('Goiânia, GO'), 'GO');
+      expect(WeatherService.extractBrazilianUf('Campinas, São Paulo'), 'SP');
+      expect(WeatherService.extractBrazilianUf('Minas Gerais'), 'MG');
+      expect(WeatherService.extractBrazilianUf('RJ'), 'RJ');
     });
 
     test('NotificationService fires nowcast once and respects cooldown', () async {

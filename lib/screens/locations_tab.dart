@@ -199,7 +199,7 @@ class _LocationsTabState extends State<LocationsTab> {
               location: loc,
               snapshot: widget.cache[loc.id],
               isActive: loc.id == widget.activeId,
-              canDelete: widget.locations.length > 1,
+              canDelete: loc.id != 'gps' && widget.locations.length > 1,
               onTap: () => widget.onSelect(loc.id),
               onDelete: () => widget.onDelete(loc.id),
             ),

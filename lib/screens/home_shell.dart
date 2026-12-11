@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/weather_models.dart';
 import '../services/location_service.dart';
@@ -9,6 +10,7 @@ import '../services/weather_service.dart';
 import '../services/widget_sync_service.dart';
 import '../theme/atmospheric_theme.dart';
 import '../widgets/living_sky.dart';
+import '../widgets/ui_icon.dart';
 import 'locations_tab.dart';
 import 'overview_tab.dart';
 
@@ -27,13 +29,11 @@ class _HomeShellState extends State<HomeShell> {
   bool _showingLocations = false;
   bool _loading = true;
   bool _detectingGps = false;
+  bool _gpsDeniedNoLocations = false;
   Timer? _clockTimer;
 
-  List<SavedLocation> _locations = const [
-    SavedLocation(id: 'sp', tag: 'Principal', name: 'São Paulo', admin: 'SP', lat: -23.5505, lon: -46.6333),
-  ];
-
-  String _activeId = 'sp';
+  List<SavedLocation> _locations = const [];
+  String? _activeId;
   final Map<String, WeatherSnapshot> _cache = {};
 
   @override
@@ -57,9 +57,25 @@ class _HomeShellState extends State<HomeShell> {
   Future<void> _bootstrap() async {
     await NotificationService.instance.init();
     await _loadSavedLocations();
-    // Try real GPS first so the app shows the user's real city automatically
-    await _useCurrentGps(silent: true);
-    if (!_cache.containsKey(_activeLocation.id)) {
+
+    // If user already has a saved GPS location, open directly on it immediately
+    // and silently refresh GPS neighborhood in background.
+    final hasSavedGps = _locations.any((l) => l.id == 'gps');
+    if (hasSavedGps) {
+      setState(() => _activeId = 'gps');
+      unawaited(_fetchActive());
+      await _useCurrentGps(silent: true);
+      return;
+    }
+
+    // First run (no saved GPS yet): wait for real GPS FIRST so we NEVER open in another state!
+    await _useCurrentGps(silent: false);
+    if (_locations.isEmpty && mounted) {
+      setState(() {
+        _loading = false;
+        _gpsDeniedNoLocations = true;
+      });
+    } else if (_activeLocation != null && !_cache.containsKey(_activeLocation!.id)) {
       await _fetchActive();
     }
   }
@@ -72,18 +88,23 @@ class _HomeShellState extends State<HomeShell> {
     if (!mounted) return;
 
     if (gpsLoc != null) {
+      // Remove any old hardcoded 'sp' default if it was never explicitly added
       final others = _locations.where((l) => l.id != 'gps').toList();
       setState(() {
         _locations = [gpsLoc, ...others];
         _activeId = 'gps';
         _showingLocations = false;
         _detectingGps = false;
+        _gpsDeniedNoLocations = false;
       });
       await _saveLocations();
       await _fetchActive();
     } else {
-      if (!silent) {
-        setState(() => _detectingGps = false);
+      if (mounted) {
+        setState(() {
+          _detectingGps = false;
+          if (_locations.isEmpty) _gpsDeniedNoLocations = true;
+        });
       }
     }
   }
@@ -97,9 +118,12 @@ class _HomeShellState extends State<HomeShell> {
             .map((e) => SavedLocation.fromJson(e as Map<String, dynamic>))
             .toList();
         if (decoded.isNotEmpty) {
+          // Ensure 'gps' is always pinned at index 0 if present
+          final gps = decoded.where((l) => l.id == 'gps').firstOrNull;
+          final others = decoded.where((l) => l.id != 'gps').toList();
           setState(() {
-            _locations = decoded;
-            _activeId = decoded.first.id;
+            _locations = gps != null ? [gps, ...others] : decoded;
+            _activeId = _locations.first.id;
           });
         }
       }
@@ -116,21 +140,27 @@ class _HomeShellState extends State<HomeShell> {
     } catch (_) {}
   }
 
-  SavedLocation get _activeLocation =>
-      _locations.firstWhere((l) => l.id == _activeId, orElse: () => _locations.first);
+  SavedLocation? get _activeLocation {
+    if (_locations.isEmpty) return null;
+    return _locations.firstWhere((l) => l.id == _activeId, orElse: () => _locations.first);
+  }
 
   Future<void> _fetchActive() async {
+    final loc = _activeLocation;
+    if (loc == null) return;
     if (mounted) setState(() => _loading = true);
     try {
-      final loc = _activeLocation;
       final snap = await _service.fetchWeather(loc);
       if (!mounted) return;
       setState(() {
         _cache[loc.id] = snap;
         _loading = false;
       });
-      // Only sync the Android home screen widget (NO in-app notification spam on open!)
-      WidgetSyncService.sync(loc, snap);
+      // Sync Android home screen widget with the primary GPS location
+      final primaryLoc = _locations.where((l) => l.id == 'gps').firstOrNull ?? loc;
+      if (primaryLoc.id == loc.id) {
+        WidgetSyncService.sync(loc, snap);
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -151,7 +181,8 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final palette = AtmosphericPalette.forPhase(_currentPhase);
-    final activeSnap = _cache[_activeLocation.id];
+    final activeLoc = _activeLocation;
+    final activeSnap = activeLoc != null ? _cache[activeLoc.id] : null;
 
     return Container(
       decoration: BoxDecoration(
@@ -176,7 +207,7 @@ class _HomeShellState extends State<HomeShell> {
                   ? LocationsTab(
                       palette: palette,
                       locations: _locations,
-                      activeId: _activeLocation.id,
+                      activeId: activeLoc?.id ?? '',
                       cache: _cache,
                       service: _service,
                       detectingGps: _detectingGps,
@@ -194,11 +225,13 @@ class _HomeShellState extends State<HomeShell> {
                           _locations = [..._locations, loc];
                           _activeId = loc.id;
                           _showingLocations = false;
+                          _gpsDeniedNoLocations = false;
                         });
                         _saveLocations();
                         _fetchActive();
                       },
                       onDelete: (id) {
+                        if (id == 'gps') return; // Primary GPS location stays pinned
                         setState(() {
                           _locations = _locations.where((l) => l.id != id).toList();
                           if (_activeId == id && _locations.isNotEmpty) {
@@ -208,20 +241,117 @@ class _HomeShellState extends State<HomeShell> {
                         _saveLocations();
                       },
                     )
-                  : OverviewTab(
-                      palette: palette,
-                      location: _activeLocation,
-                      snapshot: activeSnap,
-                      isLoading: _loading,
-                      onOpenLocations: () {
-                        setState(() => _showingLocations = true);
-                        _lazyWarmLocations();
-                      },
-                      onRefresh: _fetchActive,
-                    ),
+                  : activeLoc == null
+                      ? _buildLocationPrompt(palette)
+                      : OverviewTab(
+                          palette: palette,
+                          location: activeLoc,
+                          snapshot: activeSnap,
+                          isLoading: _loading,
+                          onOpenLocations: () {
+                            setState(() => _showingLocations = true);
+                            _lazyWarmLocations();
+                          },
+                          onRefresh: () async {
+                            if (activeLoc.id == 'gps') {
+                              await _useCurrentGps(silent: true);
+                            } else {
+                              await _fetchActive();
+                            }
+                          },
+                        ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildLocationPrompt(AtmosphericPalette p) {
+    if (!_gpsDeniedNoLocations) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(color: p.accent, strokeWidth: 2.2),
+            const SizedBox(height: 16),
+            Text(
+              'Obtendo sua localização…',
+              style: GoogleFonts.spaceGrotesk(
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+                color: p.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            UiIcon('map-pin', size: 40, color: p.accent),
+            const SizedBox(height: 14),
+            Text(
+              'Ative sua localização',
+              style: GoogleFonts.spaceGrotesk(
+                fontSize: 22,
+                fontWeight: FontWeight.w600,
+                color: p.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'O Weather Clear usa seu GPS para mostrar a previsão exata do seu bairro e alertas do seu estado.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 13.5,
+                height: 1.45,
+                color: p.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 22),
+            SizedBox(
+              width: double.infinity,
+              child: GestureDetector(
+                onTap: () => _useCurrentGps(silent: false),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  decoration: BoxDecoration(
+                    color: p.accent,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Center(
+                    child: Text(
+                      _detectingGps ? 'Localizando…' : 'Permitir localização (GPS)',
+                      style: GoogleFonts.spaceGrotesk(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.accentInk,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextButton(
+              onPressed: () => setState(() => _showingLocations = true),
+              child: Text(
+                'Ou buscar cidade manualmente',
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: p.textSecondary,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
